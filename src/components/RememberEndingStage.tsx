@@ -1,16 +1,16 @@
-import { useEffect, useRef, type CSSProperties } from "react";
+import { Fragment, useEffect, useRef, type CSSProperties } from "react";
 import { assets } from "../config/assets";
 import { content } from "../config/content";
-import { motion, prefersReducedMotion } from "../config/motion";
-import { gsap, ScrollTrigger, clamp01, lerp } from "../lib/gsap";
+import { motion, prefersReducedMotion, type HudRect, type HudTrack } from "../config/motion";
+import { gsap, ScrollTrigger, clamp01, lerp, addIntro, INTRO_TITLE_OUT } from "../lib/gsap";
 
 const cfg = motion.remember;
 const seg = cfg.segments;
 const intro = cfg.intro;
-const hudItems = content.remember.hud;
-const hudFrame = cfg.hud.frame;
-const pctX = (v: number) => `${((v / hudFrame.w) * 100).toFixed(4)}%`;
-const pctY = (v: number) => `${((v / hudFrame.h) * 100).toFixed(4)}%`;
+const hud = cfg.hud;
+const hudText = content.remember.hud;
+const hudFrame = hud.frame;
+const HUD_COUNT = 3; // 01 MOTION TRACE · 02 PERIPHERAL MEMORY · 03 HUMAN PRESENCE
 const headlineParts = content.ending.headlineParts;
 const memoryLog = content.remember.memoryLog;
 const memories = content.remember.memories;
@@ -18,7 +18,9 @@ const memories = content.remember.memories;
 // 스크롤 단계의 시작 지점(vh).
 const T = (() => {
   // 진입: 카피 fade out 과 초침 소멸은 같은 지점(fadeStart)에서 시작한다.
-  const fadeStart = intro.holdVh;
+  // 0 ~ titleVh: 딤 + 타이틀(S02·S03 공통 진입). 설명 카피는 타이틀이 걷힌 뒤 나타난다.
+  const copyIn = intro.titleVh * INTRO_TITLE_OUT;
+  const fadeStart = intro.titleVh + intro.holdVh;
   const moveStart = fadeStart + intro.fadeVh * intro.moveDelay; // 카피가 충분히 사라진 뒤
   const cardsStart = moveStart + intro.moveVh; // 시계가 중앙에 도착
   // 궤도는 시계가 중앙에 도착하고 이미지가 나타나기 시작한 뒤부터 움직인다(회전·확대 모두).
@@ -28,14 +30,16 @@ const T = (() => {
   const videoEnd = orbitStart + seg.orbitVh * cfg.video.fadeEnd;
   const hudStart = orbitEnd;
   const hudSteps = hudStart + cfg.hud.idleVh; // 이 지점부터 박스 1 → 2 → 3 활성
-  const hudExit = hudSteps + hudItems.length * seg.hudVh;
+  const hudExit = hudSteps + HUD_COUNT * seg.hudVh;
   const copyStart = hudExit + seg.hudExitVh;
   const promise = copyStart + headlineParts.length * seg.copyVh;
   const total = promise + seg.promiseVh + seg.holdVh;
-  return { fadeStart, moveStart, cardsStart, orbitStart, orbitEnd, videoStart, videoEnd, hudStart, hudSteps, hudExit, copyStart, promise, total };
+  return { copyIn, fadeStart, moveStart, cardsStart, orbitStart, orbitEnd, videoStart, videoEnd, hudStart, hudSteps, hudExit, copyStart, promise, total };
 })();
 
 const selectedIndex = Number(assets.remember.selectedMemoryId) - 1;
+// 확대된 영상의 MEMORY LOG 날짜·시간 = 궤도 카드에 표시된 선택 기억의 날짜·시간
+const selectedMemory = memories[selectedIndex];
 const DEG = Math.PI / 180;
 const STEP_DEG = 360 / assets.remember.images.length;
 const CARD_ASPECT = 3 / 2; // .orbit-card 의 aspect-ratio
@@ -61,6 +65,71 @@ const taperPath = (len: number, base: number, tip: number, tail = 0) => {
   return `M${-b} ${tail} L${-p} ${-len} L${p} ${-len} L${b} ${tail} Z`;
 };
 
+// ── S04 HUD 헬퍼 ─────────────────────────────────────────
+// 트랙 샘플링: 영상 시간 → 박스. 키 사이를 단조 3차(Hermite) 보간해 0.5초 키마다 멈칫하지 않고,
+// 루프 경계(마지막 키 = 첫 키)에서도 속도가 이어지도록 이웃 키를 순환 참조한다.
+const sampleTrack = (k: HudTrack, now: number, out: number[]) => {
+  const n = k.length - 1;
+  const period = k[n][0];
+  const t = ((now % period) + period) % period;
+  let j = 0;
+  while (j < n - 1 && t >= k[j + 1][0]) j++;
+  const p1 = k[j];
+  const p2 = k[j + 1];
+  const p0 = j > 0 ? k[j - 1] : k[n - 1];
+  const p3 = j + 2 <= n ? k[j + 2] : k[1];
+  const t0 = j > 0 ? p0[0] : p0[0] - period;
+  const t3 = j + 2 <= n ? p3[0] : p3[0] + period;
+  const dt = p2[0] - p1[0] || 1;
+  const u = clamp01((t - p1[0]) / dt);
+  const u2 = u * u;
+  const u3 = u2 * u;
+  const h00 = 2 * u3 - 3 * u2 + 1;
+  const h10 = u3 - 2 * u2 + u;
+  const h01 = -2 * u3 + 3 * u2;
+  const h11 = u3 - u2;
+  for (let c = 1; c <= 4; c++) {
+    const m1 = ((p2[c] - p0[c]) / (p2[0] - t0)) * dt;
+    const m2 = ((p3[c] - p1[c]) / (t3 - p1[0])) * dt;
+    // 구간 양 끝 값 범위를 넘지 않게(정지 구간에서 튀지 않도록) 클램프
+    const lo = Math.min(p1[c], p2[c]);
+    const hi = Math.max(p1[c], p2[c]);
+    const v = h00 * p1[c] + h10 * m1 + h01 * p2[c] + h11 * m2;
+    out[c - 1] = v < lo ? lo : v > hi ? hi : v;
+  }
+  return out;
+};
+
+// 직각 브래킷 네 모서리(좌상·우상·우하·좌하) 경로
+const cornerPaths = (l: number, t: number, r: number, b: number, a: number) => [
+  `M${l} ${t + a}V${t}H${l + a}`,
+  `M${r - a} ${t}H${r}V${t + a}`,
+  `M${r} ${b - a}V${b}H${r - a}`,
+  `M${l + a} ${b}H${l}V${b - a}`,
+];
+const CORNER_KEYS = ["tl", "tr", "br", "bl"] as const;
+
+// 레이블(sx, sy) ↔ 피사체(ex, ey) 연결선: 수직(또는 수평) 구간 + 45° 사선 하나로 꺾는다.
+const elbow = (sx: number, sy: number, ex: number, ey: number) => {
+  const dx = ex - sx;
+  const dy = ey - sy;
+  // 레이블에서 곧게 나간 뒤, 피사체 직전에서 45°로 꺾여 닿는다
+  const vertical = Math.abs(dy) >= Math.abs(dx);
+  const mx = vertical ? sx : ex - Math.sign(dx) * Math.abs(dy);
+  const my = vertical ? ey - Math.sign(dy) * Math.abs(dx) : sy;
+  // 선은 피사체 쪽에서 레이블 쪽으로 그려진다(그래픽 → 텍스트 순서)
+  return `${ex.toFixed(1)},${ey.toFixed(1)} ${mx.toFixed(1)},${my.toFixed(1)} ${sx.toFixed(1)},${sy.toFixed(1)}`;
+};
+
+// memory_09.webp 의 일부 영역만 보여 주는 CSS 크롭(새 이미지 파일 없음)
+const stillSrc = assets.remember.images[Number(assets.remember.selectedMemoryId) - 1];
+const thumbStyle = (r: HudRect): CSSProperties => ({
+  backgroundImage: `url(${stillSrc})`,
+  backgroundSize: `${((hud.still.w / r.w) * 100).toFixed(3)}% ${((hud.still.h / r.h) * 100).toFixed(3)}%`,
+  backgroundPosition: `${((r.x / (hud.still.w - r.w)) * 100).toFixed(3)}% ${((r.y / (hud.still.h - r.h)) * 100).toFixed(3)}%`,
+  aspectRatio: `${r.w} / ${r.h}`,
+});
+
 export function RememberEndingStage() {
   const sectionRef = useRef<HTMLElement>(null);
   const groupRef = useRef<HTMLDivElement>(null);
@@ -74,9 +143,12 @@ export function RememberEndingStage() {
   const secondRef = useRef<SVGGElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const copyRef = useRef<HTMLDivElement>(null);
+  const dimRef = useRef<HTMLDivElement>(null);
+  const titleRef = useRef<HTMLDivElement>(null);
   const vignetteRef = useRef<HTMLDivElement>(null);
   const hudLayerRef = useRef<HTMLDivElement>(null);
-  const hudRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const hudSvgRef = useRef<SVGSVGElement>(null);
+  const wiresRef = useRef<SVGSVGElement>(null);
   const endingDimRef = useRef<HTMLDivElement>(null);
   const wordRefs = useRef<(HTMLSpanElement | null)[]>([]);
   const promiseRef = useRef<HTMLParagraphElement>(null);
@@ -95,17 +167,34 @@ export function RememberEndingStage() {
     let clockLen = 0;
     const video = videoRef.current!;
     const cards = [...cardRefs.current] as HTMLDivElement[]; // 복사본: 언마운트 시 ref가 null로 비워져도 안전
-    const hudBoxes = [...hudRefs.current] as HTMLDivElement[];
-    let hudStep = -1;
-    // 움직이는 피사체를 따라가는 박스(track 이 있는 타깃만)
-    const hudTracks = hudBoxes
-      .map((el, i) => ({
-        t: cfg.hud.targets[i],
-        box: el.querySelector<HTMLElement>(".hud-box")!,
-        rel: el.querySelector<HTMLElement>(".hud-rel")!,
-      }))
-      .filter((h) => h.t.track && h.t.track.length > 1);
+    // ── S04 HUD ──────────────────────────────────────────
+    // 등장 상태(스크롤 단계 → is-on 클래스)와 위치 추적(영상 시간 → 좌표)은 완전히 분리되어 있다.
+    const hudLayer = hudLayerRef.current!;
+    const hudSvg = hudSvgRef.current!;
+    const wires = wiresRef.current!;
+    const q = <E extends Element>(sel: string) => [...hudLayer.querySelectorAll<E>(sel)];
+    const hudEls = Array.from({ length: HUD_COUNT }, (_, i) => q<HTMLElement | SVGElement>(`[data-hud="${i}"]`));
+    const hudCards = Array.from({ length: HUD_COUNT }, (_, i) => hudLayer.querySelector<HTMLElement>(`.hud-card[data-hud="${i}"]`)!);
+    const wireLines = Array.from({ length: HUD_COUNT }, (_, i) => wires.querySelector<SVGPolylineElement>(`[data-hud="${i}"] polyline`)!);
+    const wireEnds = Array.from({ length: HUD_COUNT }, (_, i) => wires.querySelector<SVGCircleElement>(`[data-hud="${i}"] circle`)!);
+    const handCorners = q<SVGPathElement>(".mt .hud-corner");
+    const handCenter = hudLayer.querySelector<SVGGElement>(".mt-center")!;
+    const faceCorners = q<SVGPathElement>(".hp .hud-corner");
+    const phaseEls = q<HTMLElement | SVGElement>("[data-step]");
+    const timecode = hudLayer.querySelector<HTMLElement>(".hud-tc")!;
+    const hudOn = new Array<boolean>(HUD_COUNT).fill(false);
+    const hand = [0, 0, 0, 0];
+    const face = [0, 0, 0, 0];
+    const mt = hud.motionTrace;
+    const hp = hud.presence;
     let hudVisible = false;
+    let phase = -1;
+    let tcText = "";
+    // 화면 ↔ 영상 좌표: object-fit: cover 와 같은 배율·오프셋
+    let fs = 1;
+    let fox = 0;
+    let foy = 0;
+    const cardBox = hudCards.map(() => ({ l: 0, t: 0, r: 0, b: 0 })); // 레이블 위치(레이어 기준 px)
 
     const o = cfg.orbit;
     const reduced = prefersReducedMotion();
@@ -208,21 +297,32 @@ export function RememberEndingStage() {
       group.style.visibility = st.video >= 1 ? "hidden" : "visible";
     };
 
-    // HUD 활성 단계: 타임라인 위치(스크럽 반영)로부터 결정적으로 계산한다.
-    // 같은 스크롤 위치 = 같은 단계 → 역스크롤 시 이전 단계로 정확히 복원된다.
-    // 단계 간 색상·opacity 보간은 CSS transition 이 담당(스크롤 속도와 무관하게 부드럽게).
+    // HUD 등장 단계: 타임라인 위치(스크럽 반영)로부터 결정적으로 계산한다(자동 타이머 없음).
+    //   STEP 01 → 01 / STEP 02 → 01+02 / STEP 03 → 01+02+03 / STEP 04(hudExit) → 모두 퇴장
+    // 같은 스크롤 위치 = 같은 상태 → 역스크롤 시 03 → 02 → 01 순으로 정확히 복원된다.
+    // 각 HUD 의 선 그리기·포인트·텍스트 시퀀스는 CSS transition 이 담당하고, 클래스 토글만 하므로
+    // 빠른 왕복 스크롤에서도 요소가 중복 생성되지 않고 진행 중인 전환이 그대로 되돌아간다.
+    const setHud = (i: number, on: boolean, delayMs: number) => {
+      hudOn[i] = on;
+      for (const el of hudEls[i]) {
+        el.style.setProperty("--hud-delay", `${delayMs}ms`);
+        el.classList.toggle("is-on", on);
+      }
+      hudCards[i].setAttribute("aria-hidden", on ? "false" : "true");
+    };
     const syncHud = (time: number) => {
-      // -1 = 아무것도 활성화되지 않은 첫 구간(희미한 박스만), 이후 0 → 1 → 2
-      const raw = Math.floor((time - T.hudSteps) / seg.hudVh);
-      const step = Math.min(hudBoxes.length - 1, Math.max(-1, raw));
       hudVisible = time > T.hudStart && time < T.hudExit + seg.hudExitVh;
-      if (step === hudStep) return;
-      hudStep = step;
-      hudBoxes.forEach((target, i) => {
-        const active = i === step;
-        target.classList.toggle("is-active", active);
-        target.setAttribute("aria-hidden", active ? "false" : "true");
-      });
+      const raw = Math.floor((time - T.hudSteps) / seg.hudVh) + 1;
+      const count = time >= T.hudExit ? 0 : Math.min(HUD_COUNT, Math.max(0, raw));
+      const turnOn: number[] = [];
+      const turnOff: number[] = [];
+      for (let i = 0; i < HUD_COUNT; i++) {
+        const want = i < count;
+        if (want !== hudOn[i]) (want ? turnOn : turnOff).push(i);
+      }
+      if (turnOn.length) renderHud(); // 등장 직전에 현재 영상 위치로 맞춰 둔다
+      turnOn.forEach((i, k) => setHud(i, true, k * hud.staggerInMs)); // 01 → 02 → 03
+      turnOff.reverse().forEach((i, k) => setHud(i, false, k * hud.staggerOutMs)); // 03 → 02 → 01
     };
 
     // 궤도 렌더: 위치 = 회전각(시간), 크기 = 궤도상 좌우 위치 × 스크롤 진행률.
@@ -320,24 +420,69 @@ export function RememberEndingStage() {
       secondHand.setAttribute("transform", `rotate(${a.second.toFixed(3)})`);
     };
 
-    // HUD 박스 추적: 영상 재생 시간 → 키프레임 보간. 스크롤과 무관하게 영상 루프에 맞춰 움직인다.
-    const renderHudTracks = () => {
+    // HUD 레이아웃(리사이즈·레이블 크기 변화 시): cover 배율, 1px 선 두께, 레이블 위치
+    const layoutHud = () => {
+      const W = hudLayer.clientWidth;
+      const H = hudLayer.clientHeight;
+      if (!W || !H) return;
+      fs = Math.max(W / hudFrame.w, H / hudFrame.h);
+      fox = (W - hudFrame.w * fs) / 2;
+      foy = (H - hudFrame.h * fs) / 2;
+      // 영상 좌표 SVG 안에서도 선은 화면 기준 1px 로 유지
+      hudSvg.style.setProperty("--px", `${(1 / fs).toFixed(4)}px`);
+      wires.setAttribute("viewBox", `0 0 ${W} ${H}`);
+      // 01 레이블은 영상 좌표(손 오른쪽 아래 안경알 위)에 고정
+      hudCards[0].style.left = `${(fox + mt.label.x * fs).toFixed(1)}px`;
+      hudCards[0].style.top = `${(foy + mt.label.y * fs).toFixed(1)}px`;
+      const base = hudLayer.getBoundingClientRect();
+      hudCards.forEach((card, i) => {
+        const r = card.getBoundingClientRect();
+        cardBox[i] = { l: r.left - base.left, t: r.top - base.top, r: r.right - base.left, b: r.bottom - base.top };
+      });
+      renderHud();
+    };
+    const sx = (x: number) => fox + x * fs;
+    const sy = (y: number) => foy + y * fs;
+    const setWire = (i: number, sxp: number, syp: number, ex: number, ey: number) => {
+      wireLines[i].setAttribute("points", elbow(sxp, syp, ex, ey));
+      wireEnds[i].setAttribute("cx", ex.toFixed(1));
+      wireEnds[i].setAttribute("cy", ey.toFixed(1));
+    };
+
+    // HUD 위치 추적: 영상 재생 시간 → 트랙 보간. 스크롤과 무관하게 영상 루프에 맞춰 움직인다.
+    const renderHud = () => {
       const now = video.currentTime;
-      for (const h of hudTracks) {
-        const k = h.t.track!;
-        let j = 0;
-        while (j < k.length - 2 && now >= k[j + 1][0]) j++;
-        const a = k[j];
-        const b = k[j + 1];
-        const u = smooth(clamp01((now - a[0]) / (b[0] - a[0] || 1)));
-        const [l, t, r, bt] = [1, 2, 3, 4].map((n) => lerp(a[n], b[n], u));
-        h.box.style.left = pctX(l);
-        h.box.style.top = pctY(t);
-        h.box.style.width = pctX(r - l);
-        h.box.style.height = pctY(bt - t);
-        // 연결선·텍스트: 박스 좌상단 이동량만큼 평행 이동(.hud-rel 은 프레임과 같은 크기 → % = 영상 비율)
-        h.rel.style.translate = `${pctX(l - h.t.box.x)} ${pctY(t - h.t.box.y)}`;
+      // 01 — 손 브래킷 + 중심 표식 + 현재 동작 단계
+      sampleTrack(mt.track, now, hand);
+      const [hl, ht, hr, hb] = hand;
+      cornerPaths(hl, ht, hr, hb, mt.arm).forEach((d, i) => handCorners[i].setAttribute("d", d));
+      handCenter.setAttribute("transform", `translate(${((hl + hr) / 2).toFixed(1)} ${((ht + hb) / 2).toFixed(1)})`);
+      const tLoop = now % mt.track[mt.track.length - 1][0];
+      let p = 0;
+      for (const [at, step] of mt.phases) if (tLoop >= at) p = step;
+      if (p !== phase) {
+        phase = p;
+        for (const el of phaseEls) el.classList.toggle("is-current", Number(el.dataset.step) === p);
       }
+      const tc = `${hudText.motionTrace.timecode}${tLoop.toFixed(2).padStart(5, "0")}`;
+      if (tc !== tcText) timecode.textContent = tcText = tc;
+      // 03 — 얼굴 네 모서리 브래킷
+      sampleTrack(hp.track, now, face);
+      // 측정 박스를 중심 기준으로 hp.scale 만큼 축소(추적 움직임은 그대로)
+      const fcx = (face[0] + face[2]) / 2;
+      const fcy = (face[1] + face[3]) / 2;
+      const fhw = ((face[2] - face[0]) / 2) * hp.scale;
+      const fhh = ((face[3] - face[1]) / 2) * hp.scale;
+      const [fl, ft, fr, fb] = [fcx - fhw, fcy - fhh, fcx + fhw, fcy + fhh];
+      cornerPaths(fl, ft, fr, fb, hp.arm).forEach((d, i) => faceCorners[i].setAttribute("d", d));
+      // 연결선(화면 좌표): 레이블 모서리 → 피사체 브래킷
+      const c0 = cardBox[0];
+      const c1 = cardBox[1];
+      const c2 = cardBox[2];
+      // 01 은 레이블 왼쪽 위 → 손 브래킷 우하단
+      setWire(0, c0.l, c0.t + 12, sx(hr), sy(hb));
+      setWire(1, c1.l + 14, c1.t, sx(hud.peripheral.wireAt[0]), sy(hud.peripheral.wireAt[1]));
+      setWire(2, c2.l, c2.t + 14, sx(fr), sy(ft));
     };
 
     // 자동 회전: 프레임 시간만으로 째깍임을 진행한다. 궤도가 보이는 동안만 다시 그린다.
@@ -360,14 +505,18 @@ export function RememberEndingStage() {
         renderOrbit();
         renderClock();
       }
-      if (inView && hudVisible) renderHudTracks();
+      if (inView && hudVisible) renderHud();
     };
 
     const onResize = () => {
       layoutClock();
       renderOrbit();
       renderClock();
+      layoutHud();
     };
+    // 레이블 크기 변화(웹폰트 로드 등)에도 연결선 시작점을 다시 잡는다
+    const hudResize = new ResizeObserver(() => layoutHud());
+    hudCards.forEach((card) => hudResize.observe(card));
 
     const ctx = gsap.context(() => {
       const tl = gsap.timeline({
@@ -384,8 +533,16 @@ export function RememberEndingStage() {
         },
       });
 
-      // 1. 진입: 섹션이 들어오는 동안 메인 카피와 시계가 함께 fade in (각자 자리에 고정)
+      // 1. 진입: 섹션이 들어오는 동안 시계가 딤 아래에서 fade in,
+      //    딤 + 타이틀이 걷힌 뒤 설명 카피가 나타난다.
       const copy = copyRef.current!;
+      addIntro(tl, titleRef.current, dimRef.current, 0, intro.titleVh);
+      tl.fromTo(
+        copy,
+        { autoAlpha: 0 },
+        { autoAlpha: 1, ease: "power1.out", duration: intro.titleVh - T.copyIn },
+        T.copyIn,
+      );
       gsap
         .timeline({
           scrollTrigger: {
@@ -395,7 +552,6 @@ export function RememberEndingStage() {
             scrub: motion.scrub.smooth,
           },
         })
-        .fromTo(copy, { autoAlpha: 0 }, { autoAlpha: 1, ease: "power1.out", duration: 1 }, 0)
         .fromTo(st, { enter: 0 }, { enter: 1, ease: "power1.out", duration: 1 }, 0);
 
       // 2. 초침 소멸 + 메인 카피 fade out(위로 살짝) — 정확히 같은 시작점·같은 길이
@@ -439,8 +595,7 @@ export function RememberEndingStage() {
         T.videoStart,
       );
 
-      // 5~7. HUD: 희미한 Bounding Box 3개가 함께 나타나고, 스크롤 단계마다 01 → 02 → 03 활성 전환.
-      //       전환 자체는 syncHud(onUpdate)가 담당한다.
+      // 5~7. HUD 레이어 + 주변부 디밍. 스크롤 단계마다 01 → 02 → 03 누적 등장(syncHud, onUpdate).
       tl.fromTo(
         vignetteRef.current,
         { opacity: 0 },
@@ -514,12 +669,14 @@ export function RememberEndingStage() {
     window.addEventListener("resize", onResize);
     return () => {
       window.removeEventListener("resize", onResize);
+      hudResize.disconnect();
       gsap.ticker.remove(tick);
       ctx.revert();
     };
   }, []);
 
-  const { headline: introHeadline, body: introBody } = content.remember.intro;
+  const { title, subtitle } = content.remember;
+  const { body: introBody } = content.remember.intro;
 
   return (
     <section
@@ -570,9 +727,15 @@ export function RememberEndingStage() {
           </div>
         </div>
 
-        {/* S04 진입 메인 카피(좌상단) — 시계와 동시에 등장, 초침과 동시에 퇴장 */}
+        {/* S02·S03과 같은 진입: 딤 + 타이틀 */}
+        <div className="scene-dim" ref={dimRef} />
+        <div className="scene-title scene-title--hero" ref={titleRef}>
+          <h2>{title}</h2>
+          <p>{subtitle}</p>
+        </div>
+
+        {/* S04 진입 설명(좌상단) — 타이틀이 걷힌 뒤 등장, 초침과 동시에 퇴장 */}
         <div className="remember-copy" ref={copyRef}>
-          <h2 className="remember-copy-headline">{introHeadline}</h2>
           <p className="remember-copy-body">{introBody}</p>
         </div>
 
@@ -596,75 +759,182 @@ export function RememberEndingStage() {
           ref={hudLayerRef}
           style={{ "--hud-ms": `${cfg.hud.transitionMs}ms` } as CSSProperties}
         >
-          {/* 영상의 object-fit: cover 표시 영역과 정확히 같은 프레임(영상 픽셀 좌표계) */}
+          {/* 영상의 object-fit: cover 표시 영역과 정확히 같은 프레임(영상 픽셀 좌표계) —
+              피사체에 붙는 그래픽(브래킷·궤적·점선 프레임)만 이곳에 그린다. */}
           <div className="hud-frame">
-            {hudItems.map((item, i) => {
-              const t = cfg.hud.targets[i];
-              return (
-                <div
-                  key={item.id}
-                  id={item.id}
-                  className="hud-target"
-                  aria-hidden="true"
-                  ref={(el) => {
-                    hudRefs.current[i] = el;
-                  }}
-                >
-                  <i
-                    className="hud-box"
-                    style={{
-                      left: pctX(t.box.x),
-                      top: pctY(t.box.y),
-                      width: pctX(t.box.w),
-                      height: pctY(t.box.h),
-                    }}
+            <svg
+              className="hud-svg"
+              ref={hudSvgRef}
+              viewBox={`0 0 ${hudFrame.w} ${hudFrame.h}`}
+              aria-hidden="true"
+            >
+              <defs>
+                {/* 점선은 dashoffset 으로 그릴 수 없으므로, 실선 마스크가 테두리를 따라 그려지며 드러낸다 */}
+                <mask id="hud-pm-reveal" maskUnits="userSpaceOnUse" x="0" y="0" width={hudFrame.w} height={hudFrame.h}>
+                  <rect
+                    className="hud-reveal hx"
+                    data-hud="1"
+                    x={hud.peripheral.box.x}
+                    y={hud.peripheral.box.y}
+                    width={hud.peripheral.box.w}
+                    height={hud.peripheral.box.h}
+                    pathLength={1}
                   />
-                  {/* 연결선 + 외부 텍스트: 박스가 움직이면 함께 평행 이동 */}
-                  <div className="hud-rel">
-                  <svg
-                    className="hud-link"
-                    viewBox={`0 0 ${hudFrame.w} ${hudFrame.h}`}
-                    preserveAspectRatio="none"
-                    aria-hidden="true"
-                  >
-                    <polyline
-                      points={t.line.map((p) => p.join(",")).join(" ")}
-                      pathLength={1}
-                      vectorEffect="non-scaling-stroke"
-                    />
-                  </svg>
-                  <div
-                    className={`hud-label hud-label--${t.label.align} hud-label--${t.label.place}`}
-                    style={{ left: pctX(t.label.x), top: pctY(t.label.y) }}
-                  >
-                    <span className="hud-title">
-                      <b>{item.index}</b>
-                      {item.label}
-                    </span>
-                    <span className="hud-value">{item.value}</span>
-                    <span className="hud-caption">{item.caption}</span>
-                  </div>
-                  </div>
-                </div>
-              );
-            })}
+                </mask>
+              </defs>
+
+              {/* 01 — MOTION TRACE: 손 브래킷(영상 시간 추적) */}
+              <g className="hud-g mt" data-hud="0">
+                {CORNER_KEYS.map((k) => (
+                  <path key={k} className={`hud-corner hud-corner--${k} hx`} />
+                ))}
+                <g className="mt-center">
+                  <path className="hud-cross mt-cross hx" d="M-7 0H7M0 -7V7" />
+                </g>
+              </g>
+
+              {/* 02 — PERIPHERAL MEMORY: 창문·꽃 점선 프레임 + 강조 모서리 + A·B·C 마커 */}
+              <g className="hud-g pm" data-hud="1">
+                <rect
+                  className="pm-frame"
+                  x={hud.peripheral.box.x}
+                  y={hud.peripheral.box.y}
+                  width={hud.peripheral.box.w}
+                  height={hud.peripheral.box.h}
+                  mask="url(#hud-pm-reveal)"
+                />
+                {(() => {
+                  const b = hud.peripheral.box;
+                  const [tl, , br] = cornerPaths(b.x, b.y, b.x + b.w, b.y + b.h, hud.peripheral.arm);
+                  return (
+                    <>
+                      <path className="hud-corner hud-corner--tl pm-corner hx" d={tl} />
+                      <path className="hud-corner hud-corner--br pm-corner hx" d={br} />
+                    </>
+                  );
+                })()}
+                {hud.peripheral.markers.map(([x, y], i) => (
+                  <g key={i} transform={`translate(${x} ${y})`}>
+                    <g className="pm-marker hx" style={{ "--k": i } as CSSProperties}>
+                      <path className="hud-cross" d="M-8 0H8M0 -8V8" />
+                      <text x="12" y="-10">
+                        {hudText.peripheral.items[i].mark}
+                      </text>
+                    </g>
+                  </g>
+                ))}
+              </g>
+
+              {/* 03 — HUMAN PRESENCE: 얼굴 네 모서리 브래킷만(얼굴은 가리지 않는다) */}
+              <g className="hud-g hp" data-hud="2">
+                {CORNER_KEYS.map((k) => (
+                  <path key={k} className={`hud-corner hud-corner--${k} hx`} />
+                ))}
+              </g>
+            </svg>
           </div>
 
-          <dl
-            className="hud-log"
+          {/* 레이블 → 피사체 연결선(화면 좌표). viewBox 는 레이어 크기로 갱신된다. */}
+          <svg className="hud-wires" ref={wiresRef} aria-hidden="true">
+            {[0, 1, 2].map((i) => (
+              <g key={i} className="hud-wire" data-hud={i}>
+                <polyline className="hx" pathLength={1} />
+                <circle className="hx" r="2" />
+              </g>
+            ))}
+          </svg>
+
+          {/* 01 — 손 오른쪽 아래(안경알 위) 레이블. 위치는 layoutHud 가 영상 좌표로 지정 */}
+          <div className="hud-card hud-card--mt hx" data-hud="0" aria-hidden="true">
+            <p className="hud-card-head hx">
+              <b>{hudText.motionTrace.index}</b>
+              <span className="hud-slash">/</span>
+              {hudText.motionTrace.title}
+              <span className="hud-tc" />
+            </p>
+            <i className="hud-rule hx" />
+            <ol className="mt-steps">
+              {hudText.motionTrace.steps.map((s, i) => (
+                <Fragment key={s}>
+                  {i > 0 && (
+                    <li className="mt-arrow hx" style={{ "--k": i } as CSSProperties} aria-hidden="true">
+                      →
+                    </li>
+                  )}
+                  <li className="mt-step hx" data-step={i} style={{ "--k": i } as CSSProperties}>
+                    <span>{s}</span>
+                  </li>
+                </Fragment>
+              ))}
+            </ol>
+          </div>
+
+          {/* 02 — 왼쪽 아래 레이블: memory_09 크롭 썸네일 + 보존된 주변 정보 */}
+          <div
+            className="hud-card hud-card--pm hx"
+            data-hud="1"
+            aria-hidden="true"
+            style={{ left: `${hud.peripheral.label.leftVw}vw`, bottom: `${hud.peripheral.label.bottomVh}vh` }}
+          >
+            <p className="hud-card-head hx">
+              <b>{hudText.peripheral.index}</b>
+              <span className="hud-slash">/</span>
+              {hudText.peripheral.title}
+            </p>
+            <i className="hud-rule hx" />
+            <div className="hud-card-body">
+              <i className="hud-thumb hx" style={thumbStyle(hud.peripheral.thumb)} />
+              <dl className="pm-list">
+                <dt className="hx" style={{ "--k": 0 } as CSSProperties}>
+                  {hudText.peripheral.heading}
+                </dt>
+                {hudText.peripheral.items.map((item, i) => (
+                  <dd key={item.mark} className="hx" style={{ "--k": i + 1 } as CSSProperties}>
+                    <b>{item.mark}</b>
+                    {item.text}
+                  </dd>
+                ))}
+              </dl>
+            </div>
+          </div>
+
+          {/* 오른쪽 위 열: MEMORY LOG(유지) 아래에 03 레이블이 쌓인다 → 서로 겹치지 않는다 */}
+          <div
+            className="hud-col-tr"
             style={{
-              right: `${cfg.hud.memoryLog.insetVw}vw`,
-              top: `${cfg.hud.memoryLog.insetVh}vh`,
+              right: `${hud.memoryLog.insetVw}vw`,
+              top: `${hud.memoryLog.insetVh}vh`,
             }}
           >
-            <dt>
-              {memoryLog.title} <b>{memoryLog.entry}</b>
-            </dt>
-            <dd>
-              {memoryLog.date}
-              <span>{memoryLog.time}</span>
-            </dd>
-          </dl>
+            <dl className="hud-log">
+              <dt>
+                {memoryLog.title} <b>{memoryLog.entry}</b>
+              </dt>
+              <dd>
+                {selectedMemory.date}
+                <span>{selectedMemory.time}</span>
+              </dd>
+            </dl>
+            <div className="hud-card hud-card--hp hx" data-hud="2" aria-hidden="true">
+              <p className="hud-card-head hx">
+                <b>{hudText.presence.index}</b>
+                <span className="hud-slash">/</span>
+                {hudText.presence.title}
+              </p>
+              <i className="hud-rule hx" />
+              <div className="hud-card-body">
+                <i className="hud-thumb hx" style={thumbStyle(hud.presence.thumb)} />
+                <dl className="hp-list">
+                  {hudText.presence.rows.map((row, i) => (
+                    <div key={row.key} className="hx" style={{ "--k": i } as CSSProperties}>
+                      <dt>{row.key}</dt>
+                      <dd>{row.value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
+            </div>
+          </div>
         </div>
 
         {/* S05 — ENDING 문구 */}

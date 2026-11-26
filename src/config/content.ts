@@ -42,22 +42,46 @@ export const content = {
     },
   },
   remember: {
-    // S04 진입 메인 카피(좌상단). 시계와 함께 나타나고 초침이 사라질 때 함께 사라진다.
+    title: "REMEMBER",
+    subtitle: "스쳐간 순간은 다시",
+    // S04 진입 설명(좌상단). 타이틀이 걷힌 뒤 나타나고 초침이 사라질 때 함께 사라진다.
     intro: {
-      headline: "스쳐간 순간을, 다시 읽다.",
       body:
         "기억은 단순히 지나간 장면을 되돌려 보는 것에서 끝나지 않습니다. 그때의 시간과 공간, 미처 알아채지 못했던 작은 정보까지. INTELLIGENCE EYEWEAR는 기록된 순간을 새로운 시선으로 다시 탐색하는 미래를 제안합니다. 스크롤을 내려 기억 속에 담긴 정보를 발견해 보세요.",
     },
     selectedMemoryId: "09",
-    // 시연용 표기 — 실제 추론 결과가 아니다. 단, memory_09 영상에 실제로 보이는 대상만 다룬다.
-    // 반드시 3개, 배치는 motion.remember.hud.targets 와 같은 순서.
-    hud: [
-      { id: "hud-01", index: "01", label: "OBJECT DETECTED", value: "EYEWEAR", caption: "TORTOISESHELL FRAME" },
-      { id: "hud-02", index: "02", label: "SCENE RECOGNITION", value: "INDOOR", caption: "WINDOW · LAMP · FLOWERS" },
-      { id: "hud-03", index: "03", label: "AMBIENT LIGHT", value: "DAYLIGHT", caption: "WARM · DIFFUSED" },
-    ],
-    // 영상 가장자리에 고정되는 작은 기록 정보(시연용 값)
-    memoryLog: { title: "MEMORY LOG", entry: "09", date: "2026.05.14", time: "09:42:16" },
+    // S04 HUD — ARCHIVED VISION · MEMORY RECONSTRUCTION
+    // 시연용 콘셉트 표기 — 실제 추론·식별 결과가 아니다. memory_09 영상에 실제로 보이는 대상만 다룬다.
+    // 배치·좌표는 motion.remember.hud 의 같은 이름 항목이 담당한다.
+    hud: {
+      motionTrace: {
+        index: "01",
+        title: "MOTION TRACE",
+        steps: ["REACH", "GRASP", "LIFT"], // 순서 = motion.remember.hud.motionTrace.phases 의 단계 index
+        timecode: "T+", // 영상 루프 타임코드 접두어
+      },
+      peripheral: {
+        index: "02",
+        title: "PERIPHERAL MEMORY",
+        heading: "DETAILS PRESERVED",
+        // 표식 문자 = 영상 위 마커(motion.remember.hud.peripheral.markers)와 같은 순서
+        items: [
+          { mark: "A", text: "WINDOW" },
+          { mark: "B", text: "FLOWERS" },
+          { mark: "C", text: "NATURAL LIGHT" },
+        ],
+      },
+      presence: {
+        index: "03",
+        title: "HUMAN PRESENCE",
+        rows: [
+          { key: "ID", value: "SUBJECT 01" },
+          { key: "STATE", value: "APPROACHING" },
+        ],
+      },
+    },
+    // 영상 가장자리에 고정되는 작은 기록 정보. 날짜·시간은 선택된 기억(memories[selectedMemoryId])에서 가져온다.
+    memoryLog: { title: "MEMORY LOG", entry: "09" },
     // 궤도 기억 이미지별 기록 정보. 순서 = assets.remember.images (memory_01 ~ memory_12)
     memories: [
       { date: "2030.11.19", time: "07:00", activity: "아침 식사" },

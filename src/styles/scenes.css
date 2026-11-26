@@ -422,17 +422,8 @@
   will-change: transform, opacity;
 }
 
-.remember-copy-headline {
-  margin: 0;
-  font-size: 36px;
-  font-weight: 700;
-  line-height: 1.35;
-  letter-spacing: -0.04em;
-  color: #ffffff;
-}
-
 .remember-copy-body {
-  margin: 26px 0 0;
+  margin: 0;
   font-size: 22px;
   font-weight: 500;
   line-height: 1.6;
@@ -441,10 +432,6 @@
 }
 
 @media (max-width: 1279px) {
-  .remember-copy-headline {
-    font-size: 30px;
-  }
-
   .remember-copy-body {
     font-size: 19px;
   }
@@ -580,14 +567,21 @@
   visibility: hidden;
 }
 
-/* ── S04 HUD: AI Bounding Box ─────────────────────────────
-   .hud-frame 은 .remember-video(object-fit: cover)의 실제 표시 영역과 같은 크기·위치.
-   → 박스·연결선·텍스트 좌표(영상 픽셀 기준 %)가 뷰포트 비율과 무관하게 피사체에 붙어 있다. */
+/* ── S04 HUD: ARCHIVED VISION — MEMORY RECONSTRUCTION ─────────
+   · .hud-frame 은 .remember-video(object-fit: cover)의 실제 표시 영역과 같은 크기·위치.
+     피사체에 붙는 그래픽(브래킷·궤적·점선 프레임)은 그 안의 SVG(영상 픽셀 좌표계)에 그린다.
+     --px = 화면 1px 에 해당하는 사용자 단위(JS 가 cover 배율로 갱신) → 모든 선은 화면 기준 1px.
+   · 정보 레이블은 화면 모서리에 고정, 연결선(.hud-wires)만 화면 좌표로 계산해 피사체에 잇는다.
+   · 등장/퇴장 = [data-hud].is-on 토글. 시퀀스(선 → 포인트 → 텍스트)는 아래 .hx 전환 변수로 짠다.
+       --i : 등장 지연(--hud-ms 비율)   --dur : 등장 길이(비율)   --o : 퇴장 지연(비율)
+       --hud-delay : 여러 HUD 가 한 번에 바뀔 때의 HUD 간 간격(JS) */
 .hud-layer {
-  --hud-line: rgba(255, 255, 255, 0.25);
-  --hud-accent: #b0e1ce;
   --hud-ink: #fff;
+  --hud-dim: rgba(255, 255, 255, 0.4);
+  --hud-soft: rgba(255, 255, 255, 0.72);
+  --hud-bg: rgba(18, 18, 20, 0.36);
   --hud-ease: cubic-bezier(0.22, 0.61, 0.36, 1);
+  --hud-font: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
   container-type: size;
 }
 
@@ -600,25 +594,8 @@
   translate: -50% -50%;
 }
 
-.hud-target,
-.hud-rel {
-  position: absolute;
-  inset: 0;
-}
-
-/* 피사체를 감싸는 사각형: 1px 테두리만, 내부 투명 */
-.hud-box {
-  position: absolute;
-  border: 1px solid var(--hud-line);
-  transition: border-color var(--hud-ms, 520ms) var(--hud-ease);
-}
-
-.hud-target.is-active .hud-box {
-  border-color: var(--hud-accent);
-}
-
-/* 박스 → 텍스트 연결선: 활성 시 박스 쪽에서부터 그려진다 */
-.hud-link {
+.hud-svg,
+.hud-wires {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -626,76 +603,396 @@
   overflow: visible;
 }
 
-.hud-link polyline {
+.hud-svg {
+  --px: 1px;
+}
+
+/* 01 레이블: 연결선이 닿은 직후 열린다 */
+.hud-card.hud-card--mt { --i: 0.56; }
+.hud-card.hud-card--mt .hud-card-head { --i: 0.64; }
+.hud-card.hud-card--mt .hud-rule { --i: 0.66; }
+.hud-card.hud-card--mt .mt-step,
+.hud-card.hud-card--mt .mt-arrow { --i: calc(0.72 + var(--k, 0) * 0.05); }
+
+/* 공통 전환 */
+.hx {
+  transition-property: opacity, transform, stroke-dashoffset, clip-path;
+  transition-timing-function: var(--hud-ease);
+  transition-duration: calc(var(--hud-ms, 1000ms) * 0.26);
+  transition-delay: calc(var(--hud-delay, 0ms) + var(--hud-ms, 1000ms) * var(--o, 0));
+}
+
+.is-on .hx,
+.hx.is-on {
+  transition-duration: calc(var(--hud-ms, 1000ms) * var(--dur, 0.34));
+  transition-delay: calc(var(--hud-delay, 0ms) + var(--hud-ms, 1000ms) * var(--i, 0));
+}
+
+/* 직각 브래킷: 바깥에서 피사체 쪽으로 모여든다(네 방향) */
+.hud-corner {
   fill: none;
-  stroke: var(--hud-accent);
+  stroke: var(--hud-ink);
+  stroke-width: var(--px);
+  stroke-linecap: square;
+  opacity: 0;
+  --i: 0;
+  --dur: 0.38;
+  --o: 0.2;
+}
+
+.hud-corner--tl { transform: translate(-16px, -16px); }
+.hud-corner--tr { transform: translate(16px, -16px); }
+.hud-corner--br { transform: translate(16px, 16px); }
+.hud-corner--bl { transform: translate(-16px, 16px); }
+
+.is-on .hud-corner {
+  opacity: 1;
+  transform: none;
+}
+
+.hud-cross {
+  fill: none;
+  stroke: var(--hud-ink);
+  stroke-width: var(--px);
+}
+
+/* 점선은 실선 마스크가 경로를 따라 그려지며 드러난다 */
+.hud-reveal {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 44px;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  --o: 0.12;
+}
+
+.hud-reveal.is-on {
+  stroke-dashoffset: 0;
+}
+
+/* 01 — MOTION TRACE */
+.mt-cross {
+  opacity: 0;
+  --i: 0.18;
+  --o: 0.12;
+}
+
+.is-on .mt-cross {
+  opacity: 0.55;
+}
+
+/* 02 — PERIPHERAL MEMORY */
+.hud-reveal[data-hud="1"] {
+  --i: 0;
+  --dur: 0.6;
+}
+
+.pm-frame {
+  fill: none;
+  stroke: var(--hud-soft);
+  stroke-width: var(--px);
+  stroke-dasharray: calc(var(--px) * 2) calc(var(--px) * 4);
+}
+
+.pm .pm-corner {
+  --i: 0.44;
+  --dur: 0.3;
+}
+
+.pm-marker {
+  opacity: 0;
+  transform: scale(0.4);
+  --i: calc(0.54 + var(--k, 0) * 0.06);
+  --dur: 0.26;
+  --o: 0.1;
+}
+
+.is-on .pm-marker {
+  opacity: 1;
+  transform: none;
+}
+
+.pm-marker .hud-cross {
+  stroke: var(--hud-soft);
+}
+
+.pm-marker text {
+  fill: var(--hud-ink);
+  font-family: var(--hud-font);
+  font-size: calc(var(--px) * 10);
+  letter-spacing: 0.1em;
+}
+
+/* 03 — HUMAN PRESENCE: 브래킷이 네 방향에서 얼굴 쪽으로 */
+.hp .hud-corner {
+  --dur: 0.42;
+}
+
+/* 연결선(화면 좌표): 피사체 쪽에서 레이블 쪽으로 그려진다 */
+.hud-wire polyline {
+  fill: none;
+  stroke: var(--hud-soft);
   stroke-width: 1;
   stroke-dasharray: 1;
   stroke-dashoffset: 1;
-  transition: stroke-dashoffset calc(var(--hud-ms, 520ms) * 0.8) var(--hud-ease);
+  --o: 0.06;
+  --dur: 0.3;
 }
 
-.hud-target.is-active .hud-link polyline {
-  stroke-dashoffset: 0;
-  transition-delay: calc(var(--hud-ms, 520ms) * 0.2);
+.hud-wire circle {
+  fill: var(--hud-ink);
+  opacity: 0;
+  --o: 0.06;
+  --dur: 0.2;
 }
 
-/* 외부 설명 텍스트: 박스 바깥, 활성 박스에만 표시. 크기는 박스와 독립(vw 기반) */
-.hud-label {
+.hud-wire.is-on polyline { stroke-dashoffset: 0; }
+.hud-wire.is-on circle { opacity: 1; }
+.hud-wire[data-hud="0"] polyline { --i: 0.34; }
+.hud-wire[data-hud="0"] circle { --i: 0.3; }
+.hud-wire[data-hud="1"] polyline { --i: 0.6; }
+.hud-wire[data-hud="1"] circle { --i: 0.5; }
+.hud-wire[data-hud="2"] polyline { --i: 0.3; }
+.hud-wire[data-hud="2"] circle { --i: 0.28; }
+
+/* 정보 레이블: 미세한 반투명 차콜 + 모서리 눈금. 왼쪽에서 와이프로 열린다. */
+.hud-card {
+  position: absolute;
+  padding: 10px 12px 11px;
+  background: var(--hud-bg);
+  color: var(--hud-ink);
+  font-family: var(--hud-font);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.35;
+  letter-spacing: 0.14em;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  clip-path: inset(0 100% 0 0);
+  --i: 0.72;
+  --dur: 0.34;
+  --o: 0.08;
+}
+
+.hud-card.is-on {
+  clip-path: inset(0 0 0 0);
+}
+
+.hud-card::before,
+.hud-card::after {
+  content: "";
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  border: 0 solid var(--hud-ink);
+}
+
+.hud-card::before {
+  left: 0;
+  top: 0;
+  border-left-width: 1px;
+  border-top-width: 1px;
+}
+
+.hud-card::after {
+  right: 0;
+  bottom: 0;
+  border-right-width: 1px;
+  border-bottom-width: 1px;
+}
+
+/* 레이블 안의 텍스트: 와이프 직후 순차 페이드인, 퇴장 시 가장 먼저 사라진다 */
+.hud-card .hx {
+  opacity: 0;
+  transform: translateY(4px);
+  --o: 0;
+  --dur: 0.3;
+}
+
+.hud-card.is-on .hx {
+  opacity: 1;
+  transform: none;
+}
+
+.hud-card-head {
+  margin: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 0.6em;
+  letter-spacing: 0.18em;
+  --i: 0.8;
+}
+
+.hud-card-head b {
+  font-weight: 500;
+}
+
+.hud-slash {
+  color: var(--hud-dim);
+}
+
+.hud-tc {
+  margin-left: auto;
+  padding-left: 1.8em;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: var(--hud-dim);
+}
+
+.hud-card .hud-rule {
+  display: block;
+  height: 1px;
+  margin: 8px 0 9px;
+  background: rgba(255, 255, 255, 0.3);
+  transform: scaleX(0);
+  transform-origin: left center;
+  --i: 0.82;
+  --dur: 0.36;
+}
+
+.hud-card-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.hud-card .hud-thumb {
+  display: block;
+  flex: none;
+  width: 54px;
+  background-repeat: no-repeat;
+  outline: 1px solid rgba(255, 255, 255, 0.45);
+  outline-offset: 2px;
+  transform: none;
+  clip-path: inset(0 0 100% 0);
+  --i: 0.86;
+  --dur: 0.4;
+}
+
+.hud-card.is-on .hud-thumb {
+  clip-path: inset(0 0 0 0);
+}
+
+/* 01 레이블: REACH → GRASP → LIFT 미니 타임라인(현재 단계만 밝게) */
+.mt-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75em;
+}
+
+.hud-card .mt-step,
+.hud-card .mt-arrow {
+  --i: calc(0.88 + var(--k, 0) * 0.05);
+}
+
+.mt-step span,
+.mt-arrow {
+  display: block;
+  padding-top: 7px;
+  color: var(--hud-dim);
+}
+
+.mt-step span {
+  position: relative;
+  transition: color 320ms var(--hud-ease);
+}
+
+.mt-step span::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 1px;
+  background: currentColor;
+  opacity: 0.6;
+}
+
+.mt-step.is-current span {
+  color: var(--hud-ink);
+}
+
+.mt-step.is-current span::before {
+  opacity: 1;
+}
+
+/* 02 레이블: DETAILS PRESERVED 목록 */
+.pm-list,
+.hp-list {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.hud-card .pm-list .hx {
+  --i: calc(0.92 + var(--k, 0) * 0.06);
+}
+
+.pm-list dt {
+  margin-bottom: 2px;
+  letter-spacing: 0.16em;
+}
+
+.pm-list dd {
+  margin: 0;
+  display: flex;
+  gap: 0.9em;
+  font-size: 10.5px;
+  color: var(--hud-soft);
+}
+
+.pm-list dd b {
+  font-weight: 400;
+  color: var(--hud-dim);
+}
+
+/* 03 레이블: SUBJECT 01 / APPROACHING (키·값 정렬) */
+.hud-col-tr {
   position: absolute;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  color: var(--hud-ink);
-  white-space: nowrap;
-  opacity: 0;
-  transition: opacity var(--hud-ms, 520ms) var(--hud-ease);
-}
-
-.hud-label--right {
   align-items: flex-end;
-  text-align: right;
-  translate: -100% 0;
+  gap: 18px;
 }
 
-.hud-label--above {
-  transform: translateY(-100%);
+.hud-card--hp {
+  position: relative;
+  --i: 0.46;
 }
 
-.hud-target.is-active .hud-label {
-  opacity: 1;
-  transition-delay: calc(var(--hud-ms, 520ms) * 0.55);
+.hud-card--hp .hud-card-head { --i: 0.54; }
+.hud-card--hp .hud-rule { --i: 0.56; }
+.hud-card--hp .hud-thumb { --i: 0.6; width: 50px; }
+
+.hud-card .hp-list .hx {
+  --i: calc(0.74 + var(--k, 0) * 0.07);
 }
 
-.hud-title {
-  display: flex;
-  gap: 1em;
-  font-size: clamp(9px, 0.66vw, 12px);
-  font-weight: 500;
-  letter-spacing: 0.28em;
+.hp-list {
+  gap: 7px;
+  padding-top: 1px;
 }
 
-.hud-title b {
-  font-weight: 500;
-  color: var(--hud-accent);
-  font-variant-numeric: tabular-nums;
+.hp-list div {
+  display: grid;
+  grid-template-columns: 5.4em auto;
 }
 
-.hud-value {
-  font-size: clamp(18px, 1.6vw, 30px);
-  font-weight: 300;
-  letter-spacing: 0.06em;
+.hp-list dt {
+  font-size: 10px;
+  color: var(--hud-dim);
 }
 
-.hud-caption {
-  font-size: clamp(9px, 0.6vw, 11px);
-  font-weight: 400;
-  letter-spacing: 0.24em;
+.hp-list dd {
+  margin: 0;
 }
 
-/* MEMORY LOG: 영상(=화면) 가장자리에 고정되는 작은 기록 정보 */
+/* MEMORY LOG: 화면 오른쪽 위 고정(기존 표기 유지) */
 .hud-log {
-  position: absolute;
   margin: 0;
   display: flex;
   flex-direction: column;
@@ -712,7 +1009,7 @@
 .hud-log dt b {
   margin-left: 0.6em;
   font-weight: 500;
-  color: var(--hud-accent);
+  color: var(--hud-ink);
 }
 
 .hud-log dd {
@@ -723,9 +1020,9 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .hud-box,
-  .hud-link polyline,
-  .hud-label {
+  .hx,
+  .is-on .hx,
+  .hx.is-on {
     transition-duration: 1ms;
     transition-delay: 0ms;
   }
